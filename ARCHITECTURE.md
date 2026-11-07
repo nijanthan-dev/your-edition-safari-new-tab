@@ -41,6 +41,12 @@ service worker        Anthropic loop        sandbox
     └─ sessions.delete ────▶│                  │
 ```
 
+The output listing can lag or come back empty after the agent writes the page.
+So `collectDeliverable` has two fallbacks. First, it takes the content of the
+agent's last `write` call to `homepage.html` from the event log
+(`pageFromWrite`). Then it takes a fenced HTML block from the final message. If
+both fail, the error says what the listing returned.
+
 ### Keeping the worker alive
 
 An MV3 service worker is torn down after ~30s idle, and a build spends most of its
@@ -157,7 +163,7 @@ harness/                  Bun scripts: drive agent-core with a fixture/fetch bri
 
 | Command | Proves |
 |---|---|
-| `pnpm test` | 69 unit tests. They cover the history digest, blocked sites, auto-rebuild and stream reconnect. They also cover the chat loop, the privacy digest, history import and the page caches and their size caps. The rest cover the prompt, the house style (fonts, dark mode, columns), session discard and shortening seen chat results. |
+| `pnpm test` | 72 unit tests. They cover the history digest, blocked sites, auto-rebuild, stream reconnect and how a build finds the finished page. They also cover the chat loop, the privacy digest, history import and the page caches and their size caps. The rest cover the prompt, the house style (fonts, dark mode, columns), session discard and shortening seen chat results. |
 | `pnpm agent:run` | Full build against the real API: tools, mounting, sandbox grep/read, deliverable, cleanup |
 | `pnpm agent:verify` | The deliverable is one static HTML page: no scripts, no external files, real links |
 | `pnpm agent:resume-test` | A build killed with a tool call pending can be reattached and finished |

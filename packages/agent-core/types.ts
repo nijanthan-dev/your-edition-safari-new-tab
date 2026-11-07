@@ -118,6 +118,6 @@ export interface HomepageBuildResult {
   code: string;
   sessionId: string;
   /** The finished page's HTML. */
-  /** Where the page came from: a session output file, or a fenced block in the final message. */
-  source: "session-output" | "message-fence";
+  /** Where the page came from: a session output file, the agent's last write to it, or a fenced block in the final message. */
+  source: "session-output" | "write-event" | "message-fence";
 }
