@@ -13,6 +13,13 @@ export interface PageCache {
 
 export const PAGE_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_PAGES = 16;
+/**
+ * Safari limits extension storage, and a front page can be more than 1 MB of
+ * HTML. A page larger than MAX_PAGE_CHARS is not cached. The whole cache stays
+ * below MAX_CACHE_CHARS, so it leaves space for the other storage keys.
+ */
+export const MAX_PAGE_CHARS = 1_000_000;
+export const MAX_CACHE_CHARS = 3_000_000;
 
 /** The requested URLs that are cached and fresh, and the ones still to load. */
 export function splitCached(cache: PageCache, urls: string[], now: number) {
@@ -51,14 +58,17 @@ export function getFiltered(cache: FilteredCache, url: string, rawHtml: string, 
 }
 
 export function putFiltered(cache: FilteredCache, url: string, rawHtml: string, html: string, now: number): FilteredCache {
-  return keepNewest({ ...cache, [url]: { hash: hashText(rawHtml), html, at: now } }, now);
+  const next = html.length <= MAX_PAGE_CHARS ? { ...cache, [url]: { hash: hashText(rawHtml), html, at: now } } : cache;
+  return keepWithin(keepNewest(next, now), (e) => e.html.length);
 }
 
 /** Add newly read pages, drop expired ones, and keep the newest MAX_PAGES. */
 export function updateCache(cache: PageCache, pages: ScrapedPage[], now: number): PageCache {
   const next: PageCache = { ...cache };
-  for (const page of pages) next[page.url] = { page, at: now };
-  return keepNewest(next, now);
+  for (const page of pages) {
+    if (page.html.length <= MAX_PAGE_CHARS) next[page.url] = { page, at: now };
+  }
+  return keepWithin(keepNewest(next, now), (e) => e.page.html.length);
 }
 
 const isFresh = (at: number, now: number) => now - at < PAGE_CACHE_TTL_MS;
@@ -70,5 +80,16 @@ function keepNewest<T extends { at: number }>(entries: Record<string, T>, now: n
       .filter(([, e]) => isFresh(e.at, now))
       .sort((a, b) => b[1].at - a[1].at)
       .slice(0, MAX_PAGES),
+  );
+}
+
+/** Keep the newest entries while their total size stays below MAX_CACHE_CHARS. Expects newest first. */
+function keepWithin<T>(entries: Record<string, T>, size: (entry: T) => number): Record<string, T> {
+  let total = 0;
+  return Object.fromEntries(
+    Object.entries(entries).filter(([, e]) => {
+      total += size(e);
+      return total <= MAX_CACHE_CHARS;
+    }),
   );
 }

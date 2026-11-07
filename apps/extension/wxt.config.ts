@@ -35,6 +35,7 @@ export default defineConfig({
         "scripting", //     getPageHtml: inject the scraper into loaded pages
         "webRequest", //    getPageHtml: the address each scraped page was served from (observe only)
         "storage", //       API key, settings, the built homepage
+        "unlimitedStorage", // the page caches hold whole pages; the size caps still apply
         "alarms", //        heartbeat: scheduled rebuilds + reattach after a worker kill
         ...(safari ? [] : ["notifications"]), // surface a failed headless rebuild when no tab is open
       ...(safari ? ["nativeMessaging"] : []), // the on-device privacy filter in the Safari app

@@ -1,7 +1,7 @@
 import type { BrowserBridge, RawSiteMetadata, ScrapedPage } from "@homepage/agent-core";
 import { getFiltered, putFiltered, type FilteredCache } from "./page-cache";
 import { chunk, cleanItems, MAX_CHUNKS, redact, renderFiltered, toDigest, type FilteredItem } from "./privacy-digest";
-import { extensionStore, KEYS } from "./storage";
+import { extensionStore, KEYS, saveCache } from "./storage";
 import { HAS_ON_DEVICE_MODEL } from "./platform";
 import { withTimeout } from "./timeout";
 
@@ -80,7 +80,7 @@ export async function filterPages(report: ScrapeReport, onProgress?: (detail: st
         );
         // Saved after each page, so a stopped worker continues at the next one.
         cache = putFiltered(cache, page.url, page.html, html, Date.now());
-        await extensionStore.set(KEYS.filteredCache, cache);
+        await saveCache(KEYS.filteredCache, cache);
       }
       pages.push({ ...page, title: redact(page.title), html });
     } catch (error) {
