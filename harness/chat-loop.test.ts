@@ -38,7 +38,7 @@ function fakeBridge() {
   const bridge: BrowserBridge = {
     getHistory: async () => ({
       sites: [
-        { domain: "news.example", totalVisits: 20, uniquePages: 5, lastVisitTime: Date.now(), averageVisitsPerDay: 2, titles: ["News"], urls: [], relevanceScore: 0.9 },
+        { domain: "news.example", totalVisits: 20, uniquePages: 5, lastVisitTime: Date.now(), averageVisitsPerDay: 2, titles: ["News"], relevanceScore: 0.9 },
       ],
       totalSitesSeen: 1,
     }),

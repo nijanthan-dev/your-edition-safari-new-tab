@@ -15,7 +15,7 @@ export interface SiteDigest {
   /** ISO 8601 — the model reasons about dates, not epoch milliseconds. */
   lastVisit: string;
   score: number;
-  /** Capped. `urls[]` is dropped entirely. */
+  /** Capped. Page URLs never reach the model. */
   sampleTitles: string[];
 }
 
@@ -55,8 +55,13 @@ export interface RawSiteMetadata {
   lastVisitTime: number;
   averageVisitsPerDay: number;
   titles: string[];
-  urls: string[];
   relevanceScore: number;
+}
+
+/** What a BrowserBridge's getPageHtml returns: the pages it read, and why the others failed. */
+export interface PageHtmlReport {
+  pages: ScrapedPage[];
+  failed: Array<{ url: string; reason: string }>;
 }
 
 export interface ScrapedPage {
@@ -85,7 +90,7 @@ export interface BrowserBridge {
     loadDelayMs?: number;
     /** Short progress notes ("read page 2 of 3"), shown under the step and in the log. */
     onProgress?: (detail: string) => void;
-  }): Promise<{ pages: ScrapedPage[]; failed: Array<{ url: string; reason: string }> }>;
+  }): Promise<PageHtmlReport>;
 }
 
 /** Minimal persistence. `chrome.storage.local` in the extension, a JSON file in Node. */

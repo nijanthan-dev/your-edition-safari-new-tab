@@ -8,11 +8,11 @@ import type {
   BrowserBridge,
   GetHistoryResult,
   GetPageHtmlResult,
+  PageHtmlReport,
   HomepageBuildResult,
   KVStore,
   PageRef,
   RunCallbacks,
-  ScrapedPage,
   RunPhase,
 } from "./types";
 
@@ -411,11 +411,11 @@ export async function loadAllowedPages(
   bridge: BrowserBridge,
   emit: Emit,
   blockedSites: string[],
-): Promise<{ pages: ScrapedPage[]; blocked: GetPageHtmlResult["failed"]; failed: GetPageHtmlResult["failed"] }> {
+): Promise<PageHtmlReport & { blocked: PageHtmlReport["failed"] }> {
   emit.phase("scraping", `${input.urls.length} pages`);
 
   const allowed: string[] = [];
-  const blocked: GetPageHtmlResult["failed"] = [];
+  const blocked: PageHtmlReport["failed"] = [];
   for (const url of input.urls) {
     // Match on the URL the browser will load; malformed URLs never reach the signed-in browser.
     if (isAllowedUrl(url, blockedSites)) allowed.push(url);
@@ -516,7 +516,7 @@ async function collectDeliverable(
       listProblem = `files.list failed: ${String(err)}`;
       emit.log(`files.list attempt ${attempt + 1} failed: ${String(err)}`);
     }
-    await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    if (attempt + 1 < attempts) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
   }
 
   // Fallback: the output listing can lag or fail, but the agent's last write

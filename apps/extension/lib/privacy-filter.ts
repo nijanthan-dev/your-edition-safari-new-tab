@@ -1,11 +1,9 @@
-import type { BrowserBridge, RawSiteMetadata, ScrapedPage } from "@homepage/agent-core";
+import type { PageHtmlReport, RawSiteMetadata, ScrapedPage } from "@homepage/agent-core";
 import { getFiltered, putFiltered, type FilteredCache } from "./page-cache";
 import { chunk, cleanItems, MAX_CHUNKS, redact, renderFiltered, toDigest, type FilteredItem } from "./privacy-digest";
 import { extensionStore, KEYS, saveCache } from "./storage";
 import { HAS_ON_DEVICE_MODEL } from "./platform";
 import { withTimeout } from "./timeout";
-
-type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
 
 /**
  * The on-device privacy filter (Safari only, off unless the user turns it on).
@@ -60,7 +58,7 @@ async function filterPage(page: ScrapedPage, progress: (part: number, parts: num
 }
 
 /** Replace each page's HTML with its filtered list; pages that can't be filtered become failures. */
-export async function filterPages(report: ScrapeReport, onProgress?: (detail: string) => void): Promise<ScrapeReport> {
+export async function filterPages(report: PageHtmlReport, onProgress?: (detail: string) => void): Promise<PageHtmlReport> {
   const unavailable = report.pages.length ? await filterUnavailableReason() : null;
   const pages: ScrapedPage[] = [];
   const failed = [...report.failed];
@@ -92,5 +90,5 @@ export async function filterPages(report: ScrapeReport, onProgress?: (detail: st
 
 /** Page titles in the history summary also leave the Mac; strip what a pattern can catch. */
 export function redactSites(sites: RawSiteMetadata[]): RawSiteMetadata[] {
-  return sites.map((site) => ({ ...site, titles: site.titles.map(redact), urls: site.urls.map(redact) }));
+  return sites.map((site) => ({ ...site, titles: site.titles.map(redact) }));
 }

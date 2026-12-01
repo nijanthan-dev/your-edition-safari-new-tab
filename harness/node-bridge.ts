@@ -62,7 +62,6 @@ export function fixtureHistory(now = Date.now()): RawSiteMetadata[] {
     lastVisitTime: now - hoursAgo * 60 * 60 * 1000,
     averageVisitsPerDay: totalVisits / 14,
     titles,
-    urls: titles.map((_, i) => `https://${domain}/item/${i}`),
     relevanceScore: score,
   });
 

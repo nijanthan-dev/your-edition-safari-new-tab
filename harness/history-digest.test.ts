@@ -23,7 +23,7 @@ describe("buildHistoryDigest", () => {
     expect(digest.sites[0].domain).toBe("news.ycombinator.com");
   });
 
-  test("drops urls[] entirely and caps sampleTitles", () => {
+  test("keeps only digest fields and caps sampleTitles", () => {
     const fat = [
       {
         domain: "example.com",

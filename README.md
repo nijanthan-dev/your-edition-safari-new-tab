@@ -329,8 +329,9 @@ Git ignores `signing.local.env`, so your certificate details stay on your Mac. T
 Each push to `main` makes a new release automatically. The workflow is [`release.yml`](.github/workflows/release.yml).
 
 1. It tags the next patch version, for example `v0.2.0`, then `v0.2.1`.
-2. It builds the Safari and Chrome bundles.
-3. It publishes a [GitHub release](https://github.com/nijanthan-dev/your-edition-safari-new-tab/releases) with the 2 bundles and a `SHA256SUMS.txt` file.
+2. It runs the unit tests and the typecheck. A failure stops the release.
+3. It builds the Safari and Chrome bundles.
+4. It publishes a [GitHub release](https://github.com/nijanthan-dev/your-edition-safari-new-tab/releases) with the 2 bundles and a `SHA256SUMS.txt` file.
 
 GitHub gives public repositories free minutes on its runners, so a release costs nothing.
 

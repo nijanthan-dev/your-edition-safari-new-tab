@@ -18,6 +18,7 @@ import {
   hasProviderKey,
   loadHomepage,
   loadSettings,
+  saveCache,
   saveHomepage,
   type ActiveBuild,
   type Settings,
@@ -373,7 +374,9 @@ export class BuildManager {
       narration: this.state.narration.slice(-NARRATION_STORAGE_CAP),
       logs: this.state.logs.slice(-LOG_RETENTION),
     };
-    await extensionStore.set(KEYS.buildSnapshot, trimmed);
+    // The snapshot only paints a tab faster. A failed write (a full storage quota)
+    // must never turn a finished build into a failed one.
+    await saveCache(KEYS.buildSnapshot, trimmed);
   }
 
   // ---- worker keepalive ----------------------------------------------------

@@ -73,7 +73,9 @@ back to the homepage or the first-build screen.
 Each new tab connects on a port (`lib/protocol.ts`), receives a snapshot of the
 build state, then streams phase/text/log deltas. Every open tab shows the same live
 run. A throttled snapshot is also mirrored to storage so a tab opened while the
-worker is asleep paints instantly.
+worker is asleep paints instantly. The snapshot only saves time. When the write
+fails, for example because storage is full, the worker deletes the snapshot and
+the build continues.
 
 ### The edition runs no code
 
@@ -148,8 +150,9 @@ scripts/install-safari.sh build the app in a temp folder, install one copy in ~/
                           With YOUR_EDITION_OUTPUT=<dir> it only builds, signs and notarizes:
                           the release workflow's mac-app job runs it that way.
 
-.github/workflows/release.yml  version → signing (are there secrets?) → mac-app (macOS runner,
-                          only with secrets) and bundles (Ubuntu), at the same time → release
+.github/workflows/release.yml  plan (next version, signing secrets?) → mac-app (macOS runner,
+                          only with secrets) and bundles (Ubuntu: unit tests, typecheck,
+                          then the 2 bundles), at the same time → release
 
 apps/safari/Your Edition/  Xcode project: the Mac app that carries the extension
   Your Edition Extension/
