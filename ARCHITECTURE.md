@@ -41,6 +41,12 @@ service worker        Anthropic loop        sandbox
     └─ sessions.delete ────▶│                  │
 ```
 
+The output listing can lag or come back empty after the agent writes the page.
+So `collectDeliverable` has two fallbacks. First, it takes the content of the
+agent's last `write` call to `homepage.html` from the event log
+(`pageFromWrite`). Then it takes a fenced HTML block from the final message. If
+both fail, the error says what the listing returned.
+
 ### Keeping the worker alive
 
 An MV3 service worker is torn down after ~30s idle, and a build spends most of its
@@ -67,7 +73,9 @@ back to the homepage or the first-build screen.
 Each new tab connects on a port (`lib/protocol.ts`), receives a snapshot of the
 build state, then streams phase/text/log deltas. Every open tab shows the same live
 run. A throttled snapshot is also mirrored to storage so a tab opened while the
-worker is asleep paints instantly.
+worker is asleep paints instantly. The snapshot only saves time. When the write
+fails, for example because storage is full, the worker deletes the snapshot and
+the build continues.
 
 ### The edition runs no code
 
@@ -142,8 +150,9 @@ scripts/install-safari.sh build the app in a temp folder, install one copy in ~/
                           With YOUR_EDITION_OUTPUT=<dir> it only builds, signs and notarizes:
                           the release workflow's mac-app job runs it that way.
 
-.github/workflows/release.yml  version → signing (are there secrets?) → mac-app (macOS runner,
-                          only with secrets) and bundles (Ubuntu), at the same time → release
+.github/workflows/release.yml  plan (next version, signing secrets?) → mac-app (macOS runner,
+                          only with secrets) and bundles (Ubuntu: unit tests, typecheck,
+                          then the 2 bundles), at the same time → release
 
 apps/safari/Your Edition/  Xcode project: the Mac app that carries the extension
   Your Edition Extension/
@@ -157,7 +166,7 @@ harness/                  Bun scripts: drive agent-core with a fixture/fetch bri
 
 | Command | Proves |
 |---|---|
-| `pnpm test` | 59 unit tests. They cover the history digest, blocked sites, auto-rebuild and stream reconnect. They also cover the chat loop, the privacy digest, history import and the page caches. The rest cover the prompt, the house style (fonts, dark mode, columns), session discard and shortening seen chat results. |
+| `pnpm test` | 72 unit tests. They cover the history digest, blocked sites, auto-rebuild, stream reconnect and how a build finds the finished page. They also cover the chat loop, the privacy digest, history import and the page caches and their size caps. The rest cover the prompt, the house style (fonts, dark mode, columns), session discard and shortening seen chat results. |
 | `pnpm agent:run` | Full build against the real API: tools, mounting, sandbox grep/read, deliverable, cleanup |
 | `pnpm agent:verify` | The deliverable is one static HTML page: no scripts, no external files, real links |
 | `pnpm agent:resume-test` | A build killed with a tool call pending can be reattached and finished |
@@ -279,6 +288,14 @@ pages for 2 hours (`pageCache`). So the restart reuses them, and only the model
 calls repeat. Cached pages still pass the blocked-site and
 private-address checks, and the privacy filter, because those run after the
 bridge.
+
+**Cache size.** Safari limits extension storage. A front page can have more
+than 1 MB of HTML. So the bridge does not cache a page over 1 million
+characters (`MAX_PAGE_CHARS`). Each cache keeps its newest entries up to 3
+million characters in total (`MAX_CACHE_CHARS`). The extension also asks for
+`unlimitedStorage`. The caches only save time. A failed cache write must not
+fail a tool call. `saveCache` in `storage.ts` catches the error, deletes that
+cache and continues with the pages that loaded.
 
 **Keeping the worker alive in Safari.** Safari stops a service worker that
 looks idle, and a native-message wait for the on-device model looks idle. So a

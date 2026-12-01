@@ -4,9 +4,9 @@ import type { GetHistoryResult, RawSiteMetadata, SiteDigest } from "./types";
 /**
  * Collapse raw history into something that fits in a context window.
  *
- * Raw history can carry thousands of domains with uncapped `titles[]`/`urls[]` —
+ * Raw history can carry thousands of domains with uncapped `titles[]` —
  * millions of tokens. It goes back to the model inline as a tool result, so it
- * is ranked, capped and stripped of URLs here, where that costs nothing.
+ * is ranked and capped here, where that costs nothing.
  */
 export function buildHistoryDigest(
   sites: RawSiteMetadata[],

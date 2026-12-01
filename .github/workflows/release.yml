@@ -12,8 +12,9 @@ name: Release
 # Pushes that change only Markdown or docs/ do not release.
 #
 # Signing secrets live in the "release" environment (Settings > Environments).
-# Only the mac-app job can read them, and only on a push to main or a manual run;
-# workflows from fork pull requests never get them. Setup steps are in the
+# Only the plan job (which checks that they exist) and the mac-app job can read
+# them, and only on a push to main or a manual run; workflows from fork pull
+# requests never get them. Setup steps are in the
 # maintainer's local notes, not in the repository.
 on:
   push:
@@ -30,19 +31,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  version:
+  # The version, and whether the "release" environment has signing secrets.
+  # Without them there is no Mac app, and everything else still releases.
+  # No checkout and no third-party code: the job reads two files over the API.
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
     outputs:
       version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.signing.outputs.signed }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # all tags
       - name: Pick the next version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          base=$(node -p "require('./apps/extension/package.json').version")
-          latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | sort -V | tail -1)
+          base=$(gh api "repos/$GITHUB_REPOSITORY/contents/apps/extension/package.json?ref=$GITHUB_SHA" --jq .content | base64 --decode | jq -r .version)
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed 's#^refs/tags/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
           if [ -z "$latest" ]; then
             version="$base"
           else
@@ -56,15 +63,8 @@ jobs:
           echo "Releasing v$version (latest tag: ${latest:-none})"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # Whether the "release" environment has signing secrets. Without them there is
-  # no Mac app, and everything else still releases.
-  signing:
-    runs-on: ubuntu-latest
-    environment: release
-    outputs:
-      signed: ${{ steps.check.outputs.signed }}
-    steps:
-      - id: check
+      - name: Check for signing secrets
+        id: signing
         env:
           HAS_SECRETS: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.ASC_API_KEY_P8_BASE64 != '' }}
         run: |
@@ -75,17 +75,18 @@ jobs:
   # `pnpm install:safari`. It uses only GitHub's own actions and Apple's tools,
   # because this job holds the Developer ID certificate.
   mac-app:
-    needs: [version, signing]
-    if: needs.signing.outputs.signed == 'true'
+    needs: plan
+    if: needs.plan.outputs.signed == 'true'
     runs-on: macos-latest
+    timeout-minutes: 45
     environment: release
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Use the newest Xcode
         run: |
@@ -121,7 +122,7 @@ jobs:
       - name: Build, sign and notarize
         env:
           YOUR_EDITION_OUTPUT: ${{ runner.temp }}/app
-          YOUR_EDITION_VERSION: ${{ needs.version.outputs.version }}
+          YOUR_EDITION_VERSION: ${{ needs.plan.outputs.version }}
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
@@ -139,27 +140,39 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mac-app
           path: dist/*.zip
           retention-days: 1
 
-  # The Safari and Chrome bundles. Runs at the same time as mac-app.
+  # Tests, then the Safari and Chrome bundles. Runs at the same time as mac-app,
+  # so a failed test stops the release without making the Mac build wait.
   bundles:
-    needs: version
+    needs: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4 # version comes from packageManager in package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.12
 
       - run: pnpm install --frozen-lockfile
+
+      # The unit tests make no API calls. Both checks run at once.
+      - name: Test and typecheck
+        run: |
+          bun test harness/ & tests=$!
+          pnpm typecheck & types=$!
+          wait $tests && wait $types
 
       # The extension manifest takes its version from this package.json.
       - name: Stamp version
@@ -174,7 +187,7 @@ jobs:
           (cd apps/extension/.output/safari-mv3 && zip -qr "$GITHUB_WORKSPACE/dist/your-edition-safari-extension-$VERSION.zip" .)
           (cd apps/extension/.output/chrome-mv3 && zip -qr "$GITHUB_WORKSPACE/dist/your-edition-chrome-$VERSION.zip" .)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bundles
           path: dist/*.zip
@@ -183,15 +196,14 @@ jobs:
   # Publishes after the bundles, and after the Mac app when there is one. A
   # skipped mac-app (no secrets) does not block the release. A failed one does.
   release:
-    needs: [version, signing, mac-app, bundles]
+    needs: [plan, mac-app, bundles]
     if: always() && needs.bundles.result == 'success' && needs.mac-app.result != 'failure' && needs.mac-app.result != 'cancelled'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -202,7 +214,7 @@ jobs:
       - name: Tag and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.version.outputs.version }}
+          TAG: v${{ needs.plan.outputs.version }}
         run: |
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \

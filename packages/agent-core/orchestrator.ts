@@ -8,11 +8,11 @@ import type {
   BrowserBridge,
   GetHistoryResult,
   GetPageHtmlResult,
+  PageHtmlReport,
   HomepageBuildResult,
   KVStore,
   PageRef,
   RunCallbacks,
-  ScrapedPage,
   RunPhase,
 } from "./types";
 
@@ -84,6 +84,8 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
   };
 
   let finalMessage = "";
+  /** The content of the agent's last write to homepage.html, from the event log. */
+  let lastWrite: string | null = null;
 
   // Results computed but not yet delivered, by tool-use id. A send that fails
   // (the connection dropped mid-build) is retried on reconnect with the same
@@ -150,6 +152,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
         emit.phase("thinking");
         break;
       case "agent.tool_use":
+        lastWrite = pageFromWrite(event.name, event.input) ?? lastWrite;
         emit.phase("analyzing", event.name);
         emit.log(`sandbox:${event.name}`);
         break;
@@ -271,7 +274,7 @@ export async function runHomepageBuild(opts: RunOptions): Promise<HomepageBuildR
     }
 
     emit.phase("writing");
-    const code = await collectDeliverable(client, sessionId, finalMessage, emit);
+    const code = await collectDeliverable(client, sessionId, finalMessage, lastWrite, emit);
     emit.phase("done");
     return { code: code.code, sessionId, source: code.source };
   } finally {
@@ -408,11 +411,11 @@ export async function loadAllowedPages(
   bridge: BrowserBridge,
   emit: Emit,
   blockedSites: string[],
-): Promise<{ pages: ScrapedPage[]; blocked: GetPageHtmlResult["failed"]; failed: GetPageHtmlResult["failed"] }> {
+): Promise<PageHtmlReport & { blocked: PageHtmlReport["failed"] }> {
   emit.phase("scraping", `${input.urls.length} pages`);
 
   const allowed: string[] = [];
-  const blocked: GetPageHtmlResult["failed"] = [];
+  const blocked: PageHtmlReport["failed"] = [];
   for (const url of input.urls) {
     // Match on the URL the browser will load; malformed URLs never reach the signed-in browser.
     if (isAllowedUrl(url, blockedSites)) allowed.push(url);
@@ -461,6 +464,17 @@ export function pageFromMessage(text: string): string | null {
   return fenced && /<(?:!doctype html|html|body)\b/i.test(fenced[1]) ? fenced[1].trim() : null;
 }
 
+/** The page, when this is a built-in `write` call to the output file. */
+export function pageFromWrite(name: string, input: Record<string, unknown>): string | null {
+  if (name !== "write") return null;
+  const path = input.file_path ?? input.path;
+  const content = input.content;
+  if (typeof path !== "string" || typeof content !== "string") return null;
+  const file = OUTPUT_PATH.split("/").pop()!;
+  const isOutput = path === OUTPUT_PATH || path === file || path.endsWith(`/${file}`);
+  return isOutput && content.trim() ? stripFence(content) : null;
+}
+
 /** Callbacks → the emitter both runners use. */
 export const toEmit = (callbacks?: RunCallbacks): Emit => ({
   phase: (p, d) => callbacks?.onPhase?.(p, d),
@@ -477,10 +491,14 @@ async function collectDeliverable(
   client: Anthropic,
   sessionId: string,
   finalMessage: string,
+  lastWrite: string | null,
   emit: Emit,
 ): Promise<{ code: string; source: HomepageBuildResult["source"] }> {
   // There is a short indexing lag between status_idle and outputs appearing.
-  for (let attempt = 0; attempt < 5; attempt++) {
+  // With the page already in the event log, one short wait is enough.
+  const attempts = lastWrite ? 2 : 5;
+  let listProblem = "the session listed no .html file";
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       for await (const file of client.beta.files.list({
         scope_id: sessionId,
@@ -495,9 +513,17 @@ async function collectDeliverable(
         }
       }
     } catch (err) {
+      listProblem = `files.list failed: ${String(err)}`;
       emit.log(`files.list attempt ${attempt + 1} failed: ${String(err)}`);
     }
-    await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    if (attempt + 1 < attempts) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+  }
+
+  // Fallback: the output listing can lag or fail, but the agent's last write
+  // to the file is in the event log, with the whole page in it.
+  if (lastWrite) {
+    emit.log(`deliverable recovered from the agent's write call (${listProblem})`);
+    return { code: lastWrite, source: "write-event" };
   }
 
   // Fallback: the model sometimes answers with the page inline instead of
@@ -509,7 +535,7 @@ async function collectDeliverable(
   }
 
   throw new Error(
-    `Agent produced no homepage. Expected a file at ${OUTPUT_PATH}. ` +
+    `Agent produced no homepage. Expected a file at ${OUTPUT_PATH}, and ${listProblem}. ` +
       `Final message: ${finalMessage.slice(0, 400)}`,
   );
 }

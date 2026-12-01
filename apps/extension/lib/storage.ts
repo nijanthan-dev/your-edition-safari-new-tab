@@ -89,6 +89,19 @@ export const extensionStore: KVStore = {
   },
 };
 
+/**
+ * The caches only save time. A failed write, such as a full storage quota,
+ * must never fail the tool: remove the cache and continue with the pages.
+ */
+export async function saveCache(key: string, value: unknown): Promise<void> {
+  try {
+    await extensionStore.set(key, value);
+  } catch (error) {
+    console.warn(`Cache write failed for ${key}, so the cache is cleared:`, error);
+    await extensionStore.remove(key).catch(() => {});
+  }
+}
+
 /** Keys from before `providerConfig`, read once so an upgrade keeps the user's keys. */
 const LEGACY_PROVIDER_KEYS = ["provider", "apiKey", "chatApiKey", "chatBaseUrl", "chatModel"] as const;
 

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { strToU8, zipSync } from "../apps/extension/node_modules/fflate";
 import { EXPORT_FORMAT, parseHistoryJson, readHistoryFile } from "../apps/extension/lib/history-import";
-import { PAGE_CACHE_TTL_MS, getFiltered, hashText, putFiltered, splitCached, updateCache } from "../apps/extension/lib/page-cache";
+import { MAX_CACHE_CHARS, MAX_PAGE_CHARS, PAGE_CACHE_TTL_MS, getFiltered, hashText, putFiltered, splitCached, updateCache } from "../apps/extension/lib/page-cache";
 
 const T = 1_793_000_000_000; // a fixed time in ms
 const usec = (ms: number) => ms * 1000;
@@ -80,6 +80,25 @@ describe("page cache", () => {
     const many = updateCache(old, Array.from({ length: 20 }, (_, i) => page(`https://p${i}.example/`)), T + PAGE_CACHE_TTL_MS);
     expect(Object.keys(many)).toHaveLength(16);
     expect(many["https://old.example/"]).toBeUndefined();
+  });
+
+  test("skips a page that is too large and keeps the cache below the size cap", () => {
+    const big = (url: string, chars: number) => ({ url, title: url, html: "x".repeat(chars) });
+    const huge = updateCache({}, [big("https://huge.example/", MAX_PAGE_CHARS + 1)], T);
+    expect(huge).toEqual({});
+    const pages = Array.from({ length: 6 }, (_, i) => big(`https://p${i}.example/`, MAX_PAGE_CHARS));
+    const capped = updateCache({}, pages, T);
+    const total = Object.values(capped).reduce((n, e) => n + e.page.html.length, 0);
+    expect(total).toBeLessThanOrEqual(MAX_CACHE_CHARS);
+    expect(Object.keys(capped).length).toBeGreaterThan(0);
+  });
+
+  test("keeps the newest pages when the size cap is full", () => {
+    const big = (url: string) => ({ url, title: url, html: "x".repeat(MAX_PAGE_CHARS) });
+    const old = updateCache({}, [big("https://old.example/")], T);
+    const next = updateCache(old, [big("https://a.example/"), big("https://b.example/"), big("https://c.example/")], T + 1);
+    expect(next["https://old.example/"]).toBeUndefined();
+    expect(Object.keys(next)).toHaveLength(3);
   });
 });
 

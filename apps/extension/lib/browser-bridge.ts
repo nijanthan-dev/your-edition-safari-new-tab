@@ -3,7 +3,7 @@ import { getHistorySites } from "./history";
 import { splitCached, updateCache, type PageCache } from "./page-cache";
 import { filterPages, PRIVACY_FILTER_SUPPORTED, redactSites } from "./privacy-filter";
 import { scrapeUrls } from "./scraper";
-import { extensionStore, KEYS, loadSettings } from "./storage";
+import { extensionStore, KEYS, loadSettings, saveCache } from "./storage";
 
 const filterOn = async () => PRIVACY_FILTER_SUPPORTED && (await loadSettings()).privacyFilter;
 
@@ -18,7 +18,7 @@ async function readPages(urls: string[], loadDelayMs?: number, onProgress?: (det
     ? await scrapeUrls(misses, { loadDelay: loadDelayMs, onProgress })
     : { pages: [], failed: [] };
   // The cache holds whole pages, so write it only when there is something new.
-  if (fresh.pages.length) await extensionStore.set(KEYS.pageCache, updateCache(cache, fresh.pages, now));
+  if (fresh.pages.length) await saveCache(KEYS.pageCache, updateCache(cache, fresh.pages, now));
   return { pages: [...hits, ...fresh.pages], failed: fresh.failed };
 }
 

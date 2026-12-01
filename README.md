@@ -21,7 +21,7 @@ Your Edition replaces the Safari new tab page. An AI agent reads the sites you v
 | --- | --- | --- |
 | Your visit log (up to 30 days) | A summary of the sites you visit: top domains, visit counts and some page titles | Your Safari history from before the install, unless you import it |
 | Your API keys and settings | Up to 8 pages: the cleaned HTML, or only short summaries when the privacy filter is on | Pages in private windows |
-| Pages read in the last 2 hours (a cache) | Both go only to the provider that you choose, with your own key | Sites on your **Sites the agent never reads** list |
+| Pages read in the last 2 hours (a cache, up to about 3 MB) | Both go only to the provider that you choose, with your own key | Sites on your **Sites the agent never reads** list |
 | The finished front page | | Passwords and cards, even inside a Safari export file |
 
 - **No server.** The extension talks to the provider directly. Nothing goes to the author of this fork.
@@ -329,8 +329,9 @@ Git ignores `signing.local.env`, so your certificate details stay on your Mac. T
 Each push to `main` makes a new release automatically. The workflow is [`release.yml`](.github/workflows/release.yml).
 
 1. It tags the next patch version, for example `v0.2.0`, then `v0.2.1`.
-2. It builds the Safari and Chrome bundles.
-3. It publishes a [GitHub release](https://github.com/nijanthan-dev/your-edition-safari-new-tab/releases) with the 2 bundles and a `SHA256SUMS.txt` file.
+2. It runs the unit tests and the typecheck. A failure stops the release.
+3. It builds the Safari and Chrome bundles.
+4. It publishes a [GitHub release](https://github.com/nijanthan-dev/your-edition-safari-new-tab/releases) with the 2 bundles and a `SHA256SUMS.txt` file.
 
 GitHub gives public repositories free minutes on its runners, so a release costs nothing.
 

@@ -22,14 +22,12 @@ interface VisitLog {
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
-/** Kept for longer than the widest history window the agent asks for. */
-/** How long the visit log keeps a page. The import panel names this number too. */
+/** How long the visit log keeps a page: longer than the widest history window. The import panel names this number too. */
 export const RETENTION_DAYS = 30;
 const RETENTION_MS = RETENTION_DAYS * DAY_MS;
 const MAX_URLS = 5000;
 /** Page loads arrive in bursts; write the log once they settle. */
 const SAVE_DELAY_MS = 1000;
-
 
 // Read once per worker lifetime, then kept in memory and written back after changes.
 let cached: Promise<VisitLog> | undefined;
@@ -55,7 +53,6 @@ function prune(log: VisitLog) {
   }
   log.visits = Object.fromEntries(entries);
 }
-
 
 /** Count one visit to `url`. */
 async function recordVisit(url: string | undefined, title?: string) {

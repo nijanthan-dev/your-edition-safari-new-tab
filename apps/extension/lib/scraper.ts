@@ -1,35 +1,24 @@
-import { isPrivateAddress, type BrowserBridge, type ScrapedPage } from "@homepage/agent-core";
+import { isPrivateAddress, type PageHtmlReport, type ScrapedPage } from "@homepage/agent-core";
 import sanitizeHtml from "sanitize-html";
 import { HAS_WEB_REQUEST } from "./platform";
 import { TimeoutError, withTimeout } from "./timeout";
 
-type ScrapeReport = Awaited<ReturnType<BrowserBridge["getPageHtml"]>>;
-
 /** What entrypoints/scraper.content.ts returns from inside the page. */
-interface ScraperResult {
-  url: string;
-  title: string;
-  html: string;
-}
+type ScraperResult = { url: string; title: string; html: string };
 
-interface ScrapeOptions {
-  loadDelay?: number; // Delay in ms after page load completes
-  maxRetries?: number; // Maximum number of retry attempts
-  retryDelay?: number; // Initial retry delay in ms
-  timeout?: number; // Maximum time to wait for a page in ms
-  extractTimeout?: number; // Maximum time for one content-script extraction in ms
-  concurrentTabs?: number; // Number of tabs to process concurrently
-  onProgress?: (detail: string) => void; // Called as each page finishes
-}
+/** Wait for a tab to finish loading. */
+const LOAD_TIMEOUT_MS = 30_000;
+/** One scrolling extraction by the content script. */
+const EXTRACT_TIMEOUT_MS = 20_000;
+/** A plain read of the DOM, used when the scrolling extraction doesn't finish. */
+const SNAPSHOT_TIMEOUT_MS = 5000;
+/** Extra extraction attempts after the first, with a doubling delay from RETRY_DELAY_MS. */
+const MAX_RETRIES = 3;
+const RETRY_DELAY_MS = 1000;
+const CONCURRENT_TABS = 3;
+const DEFAULT_LOAD_DELAY_MS = 8000;
 
-const DEFAULT_OPTIONS: Required<Omit<ScrapeOptions, "onProgress">> = {
-  loadDelay: 8000, // 8 seconds default delay after load
-  maxRetries: 3,
-  retryDelay: 1000, // 1 second initial retry delay
-  timeout: 30000, // 30 seconds timeout
-  extractTimeout: 20000, // 20 seconds per extraction attempt
-  concurrentTabs: 3, // Process up to 3 tabs at once
-};
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The address the extension's own API requests connect to. A private one means a
@@ -37,9 +26,8 @@ const DEFAULT_OPTIONS: Required<Omit<ScrapeOptions, "onProgress">> = {
  * says nothing about the page's host and is not reported.
  */
 let apiAddress: string | undefined;
-// Safari's webRequest may be missing or report no address; then no address is reported.
-// This runs when the worker loads, so a browser that rejects the listener must
-// not stop the worker: then no address is reported, as when webRequest is missing.
+// This runs when the worker loads. Safari's webRequest can be missing, report no
+// address or reject the listener: then no address is reported, and the worker still starts.
 if (HAS_WEB_REQUEST) {
   try {
     browser.webRequest.onResponseStarted.addListener(
@@ -55,45 +43,11 @@ if (HAS_WEB_REQUEST) {
 }
 
 /** Keep content and links; drop scripts, styles, attributes and empty wrappers. */
-function cleanHtmlForLLM(html: string) {
-  return sanitizeHtml(html, {
+const cleanHtmlForLLM = (html: string) =>
+  sanitizeHtml(html, {
     allowedTags: [
-      // Text content
-      "h1",
-      "h2",
-      "h3",
-      "h4",
-      "h5",
-      "h6",
-      "p",
-      "a",
-      "em",
-      "strong",
-      "b",
-      "i",
-      "blockquote",
-      "code",
-      "pre",
-      // Lists
-      "ul",
-      "ol",
-      "li",
-      // Tables
-      "table",
-      "thead",
-      "tbody",
-      "tr",
-      "th",
-      "td",
-      // Media
-      "img",
-      "figure",
-      "figcaption",
-      // Structure
-      "div",
-      "span",
-      "br",
-      "hr",
+      ..."h1 h2 h3 h4 h5 h6 p a em strong b i blockquote code pre".split(" "),
+      ..."ul ol li table thead tbody tr th td img figure figcaption div span br hr".split(" "),
     ],
     allowedAttributes: {
       a: ["href", "title"],
@@ -101,144 +55,72 @@ function cleanHtmlForLLM(html: string) {
       td: ["colspan", "rowspan"],
       th: ["colspan", "rowspan"],
     },
-    // Remove empty tags
-    exclusiveFilter: (frame) => {
-      return !frame.text.trim() && !frame.tag.match(/^(img|br|hr)$/);
-    },
+    exclusiveFilter: (frame) => !frame.text.trim() && !/^(img|br|hr)$/.test(frame.tag),
   });
-}
 
 /** Windows the scraper has open, so their tabs aren't logged as your visits. */
 const scraperWindows = new Set<number>();
 export const isScraperTab = (tab: { windowId?: number }) =>
   tab.windowId !== undefined && scraperWindows.has(tab.windowId);
 
-/** Scrape in a separate unfocused window so tabs don't flash in front of the user. */
-async function createScraperWindow(): Promise<number> {
-  const win = await browser.windows.create({
-    focused: false,
-    state: "normal",
-    width: 1200,
-    height: 800,
-  });
-  if (win?.id === undefined) throw new Error("Could not open the scraper window");
-  scraperWindows.add(win.id);
-  return win.id;
+/** Run a page function in a tab with a time limit; the extracted page, or null when it is empty. */
+async function extract(
+  tabId: number,
+  ms: number,
+  script: { files: string[] } | { func: () => ScraperResult },
+): Promise<ScraperResult | null> {
+  const [injection] = await withTimeout(
+    browser.scripting.executeScript({ target: { tabId }, ...script } as Parameters<typeof browser.scripting.executeScript>[0]),
+    ms,
+    `Extracting the page timed out after ${ms}ms`,
+  );
+  const result = injection?.result as ScraperResult | undefined;
+  return result?.html?.trim() ? result : null;
 }
-
-/** A plain read of the DOM, used when the scrolling extraction doesn't finish. */
-const SNAPSHOT_TIMEOUT_MS = 5000;
 
 async function scrapeUrl(
   url: string,
   windowId: number,
-  opts: Required<Omit<ScrapeOptions, "onProgress">>,
-  addressOf: (tabId: number) => string | undefined
+  loadDelay: number,
+  addressOf: (tabId: number) => string | undefined,
 ): Promise<ScrapedPage | null> {
   let tabId: number | undefined;
   try {
-    // Create a new tab in the scraper window
-    const tab = await browser.tabs.create({
-      url,
-      active: false,
-      windowId,
-    });
-    tabId = tab.id!;
-
-    // Wait for the tab to load with timeout
-    const loadComplete = await waitForTabLoad(tabId, opts.timeout);
-
-    if (!loadComplete) {
+    tabId = (await browser.tabs.create({ url, active: false, windowId })).id!;
+    if (!(await waitForTabLoad(tabId, LOAD_TIMEOUT_MS))) {
       console.error(`Timeout waiting for ${url} to load`);
       return null;
     }
+    await sleep(loadDelay); // dynamic content
 
-    // Additional delay for dynamic content
-    await new Promise((resolve) => setTimeout(resolve, opts.loadDelay));
-
-    // Try to extract content with retries
+    // The content script scrolls to trigger lazy content. A page can stall it
+    // indefinitely (throttled timers, a busy main thread), so each try has a limit.
     let result: ScraperResult | null = null;
-    let retryCount = 0;
-    let currentDelay = opts.retryDelay;
-
-    while (retryCount <= opts.maxRetries && !result) {
+    for (let attempt = 0, delay = RETRY_DELAY_MS; attempt <= MAX_RETRIES && !result; attempt++, delay *= 2) {
       try {
-        // Scrolls to trigger lazy content, then returns { title, html }.
-        // A page can stall the script indefinitely (throttled timers, a busy
-        // main thread), and nothing else would ever end the build's scrape step.
-        const injectionResults = await withTimeout(
-          browser.scripting.executeScript({
-            target: { tabId },
-            files: ["/content-scripts/scraper.js"],
-          }),
-          opts.extractTimeout,
-          `Extracting ${url} timed out after ${opts.extractTimeout}ms`
-        );
-
-        if (
-          injectionResults &&
-          injectionResults[0] &&
-          injectionResults[0].result
-        ) {
-          result = injectionResults[0].result as ScraperResult;
-
-          // Validate result has content
-          if (!result.html || result.html.trim() === "") {
-            result = null;
-            throw new Error("Empty content extracted");
-          }
-        }
+        result = await extract(tabId, EXTRACT_TIMEOUT_MS, { files: ["/content-scripts/scraper.js"] });
+        if (!result) throw new Error("Empty content extracted");
       } catch (error) {
-        console.warn(`Attempt ${retryCount + 1} failed for ${url}:`, error);
+        console.warn(`Attempt ${attempt + 1} failed for ${url}:`, error);
         // A page that timed out will time out again; don't spend the budget twice.
         if (error instanceof TimeoutError) break;
-
-        if (retryCount < opts.maxRetries) {
-          // Wait before retry with exponential backoff
-          await new Promise((resolve) => setTimeout(resolve, currentDelay));
-          currentDelay *= 2; // Exponential backoff
-        }
+        if (attempt < MAX_RETRIES) await sleep(delay);
       }
-
-      retryCount++;
     }
 
     // Fall back to the page as it stands, without the scroll pass, rather than
     // losing it: on a busy machine a background tab's timers can be throttled
     // far past the extraction budget.
+    result ??= await extract(tabId, SNAPSHOT_TIMEOUT_MS, {
+      func: () => ({ url: location.href, title: document.title, html: document.body?.innerHTML ?? "" }),
+    }).catch(() => null);
+
     if (!result) {
-      result = await withTimeout(
-        browser.scripting.executeScript({
-          target: { tabId },
-          func: () => ({ url: location.href, title: document.title, html: document.body?.innerHTML ?? "" }),
-        }),
-        SNAPSHOT_TIMEOUT_MS,
-        `Snapshotting ${url} timed out after ${SNAPSHOT_TIMEOUT_MS}ms`
-      )
-        .then((injection) => {
-          const snapshot = injection?.[0]?.result as ScraperResult | undefined;
-          return snapshot?.html?.trim() ? snapshot : null;
-        })
-        .catch(() => null);
-    }
-
-    // The address of the document just extracted.
-    const ip = addressOf(tabId);
-
-    if (result) {
-      return {
-        url,
-        finalUrl: result.url,
-        ip,
-        title: result.title,
-        html: cleanHtmlForLLM(result.html),
-      };
-    } else {
-      console.error(
-        `Failed to extract content from ${url} after ${opts.maxRetries} retries`
-      );
+      console.error(`Failed to extract content from ${url} after ${MAX_RETRIES} retries`);
       return null;
     }
+    // The address of the document just extracted.
+    return { url, finalUrl: result.url, ip: addressOf(tabId), title: result.title, html: cleanHtmlForLLM(result.html) };
   } catch (error) {
     console.error(`Failed to scrape ${url}:`, error);
     return null;
@@ -251,18 +133,18 @@ async function scrapeUrl(
 /**
  * Load each URL in the user's real (logged-in) browser and return sanitized HTML,
  * reporting failures rather than dropping them — the model needs to know which
- * of the pages it asked for didn't come back.
+ * of the pages it asked for didn't come back. Tabs open in a separate unfocused
+ * window, so they don't flash in front of the user.
  */
 export async function scrapeUrls(
   urls: string[],
-  options?: ScrapeOptions
-): Promise<ScrapeReport> {
-  const opts = { ...DEFAULT_OPTIONS, ...options };
-  const pages: ScrapedPage[] = [];
-  const failed: ScrapeReport["failed"] = [];
-
-  // Create a separate window for scraping
-  const windowId = await createScraperWindow();
+  options: { loadDelay?: number; onProgress?: (detail: string) => void } = {},
+): Promise<PageHtmlReport> {
+  const loadDelay = options.loadDelay ?? DEFAULT_LOAD_DELAY_MS;
+  const win = await browser.windows.create({ focused: false, state: "normal", width: 1200, height: 800 });
+  if (win?.id === undefined) throw new Error("Could not open the scraper window");
+  const windowId = win.id;
+  scraperWindows.add(windowId);
 
   // Before any tab loads: the address each tab's document was served from, last response wins.
   // Keyed by tab and read only for the scraper's own tabs: a windowId filter matches nothing
@@ -278,10 +160,9 @@ export async function scrapeUrls(
       types: ["main_frame"],
     });
   }
-  const addressOf = (tabId: number) => addresses.get(tabId);
 
   try {
-    // Keep up to `concurrentTabs` pages loading at once; a slow page holds up
+    // Keep up to CONCURRENT_TABS pages loading at once; a slow page holds up
     // only its own slot, not a whole batch.
     const results: (ScrapedPage | null)[] = new Array(urls.length).fill(null);
     let next = 0;
@@ -289,61 +170,46 @@ export async function scrapeUrls(
     const worker = async () => {
       while (next < urls.length) {
         const i = next++;
-        results[i] = await scrapeUrl(urls[i], windowId, opts, addressOf);
+        results[i] = await scrapeUrl(urls[i], windowId, loadDelay, (tabId) => addresses.get(tabId));
         done++;
-        opts.onProgress?.(`Read page ${done} of ${urls.length}${results[i] ? "" : " (failed)"}`);
+        options.onProgress?.(`Read page ${done} of ${urls.length}${results[i] ? "" : " (failed)"}`);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(opts.concurrentTabs, urls.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(CONCURRENT_TABS, urls.length) }, worker));
 
+    const report: PageHtmlReport = { pages: [], failed: [] };
     urls.forEach((url, i) => {
       const page = results[i];
-      if (page) pages.push(page);
-      else failed.push({ url, reason: "failed to load or extract within timeout" });
+      if (page) report.pages.push(page);
+      else report.failed.push({ url, reason: "failed to load or extract within timeout" });
     });
+    return report;
   } finally {
     if (direct) browser.webRequest.onResponseStarted.removeListener(recordAddress);
-    // Close the scraper window
-    try {
-      await browser.windows.remove(windowId);
-      scraperWindows.delete(windowId);
-    } catch (error) {
-      console.error("Failed to close scraper window:", error);
-    }
+    // A window that failed to close stays in scraperWindows, so its tabs are still not logged.
+    await browser.windows.remove(windowId).then(
+      () => scraperWindows.delete(windowId),
+      (error) => console.error("Failed to close scraper window:", error),
+    );
   }
-
-  return { pages, failed };
 }
 
-async function waitForTabLoad(
-  tabId: number,
-  timeout: number
-): Promise<boolean> {
+function waitForTabLoad(tabId: number, timeout: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    let timeoutId: ReturnType<typeof setTimeout>;
-
-    const listener = (changedTabId: number, changeInfo: { status?: string }) => {
-      if (changedTabId === tabId && changeInfo.status === "complete") {
-        browser.tabs.onUpdated.removeListener(listener);
-        clearTimeout(timeoutId);
-        resolve(true);
-      }
-    };
-
-    // Set timeout
-    timeoutId = setTimeout(() => {
+    const finish = (loaded: boolean) => {
       browser.tabs.onUpdated.removeListener(listener);
-      resolve(false);
-    }, timeout);
-
+      clearTimeout(timer);
+      resolve(loaded);
+    };
+    const listener = (changedTabId: number, changeInfo: { status?: string }) => {
+      if (changedTabId === tabId && changeInfo.status === "complete") finish(true);
+    };
+    const timer = setTimeout(() => finish(false), timeout);
     browser.tabs.onUpdated.addListener(listener);
-
     // The tab may have finished loading before the listener was attached.
     browser.tabs
       .get(tabId)
-      .then((tab) => {
-        if (tab.status === "complete") listener(tabId, { status: "complete" });
-      })
+      .then((tab) => tab.status === "complete" && finish(true))
       .catch(() => {});
   });
 }

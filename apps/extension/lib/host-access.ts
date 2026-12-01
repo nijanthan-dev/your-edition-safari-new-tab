@@ -16,7 +16,7 @@ export async function hasHostAccess(): Promise<boolean> {
 }
 
 /** How long a build waits for Safari's website-access prompt before it starts anyway. */
-export const HOST_ACCESS_WAIT_MS = 15_000;
+const HOST_ACCESS_WAIT_MS = 15_000;
 
 /**
  * Ask for website access. Call it straight from a click: Safari shows its

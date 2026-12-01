@@ -53,7 +53,6 @@ function groupByDomain(
         lastVisitTime: 0,
         averageVisitsPerDay: 0,
         titles: [],
-        urls: [],
         relevanceScore: 0,
       };
       byDomain.set(domain, site);
@@ -62,7 +61,6 @@ function groupByDomain(
     // Both sources give one item per URL (chrome.history, and the visit log keyed
     // by URL), so every item is a new page. Titles repeat, so a set skips those.
     site.totalVisits += item.visitCount || 1;
-    site.urls.push(item.url);
     site.uniquePages++;
     const seen = titlesByDomain.get(domain) ?? titlesByDomain.set(domain, new Set()).get(domain)!;
     if (item.title && !seen.has(item.title)) {
