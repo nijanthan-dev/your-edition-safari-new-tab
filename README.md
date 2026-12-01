@@ -306,7 +306,7 @@ pnpm extension:test      # the built extension in headless Chrome
 
 cp .env.example .env     # add ANTHROPIC_API_KEY, then:
 pnpm agent:run           # a full build with the real API and test history
-pnpm agent:verify        # check that the output renders
+pnpm agent:verify        # check that the page is static: no scripts, no external files, real links
 ```
 
 **Chrome.** The Chrome build still works and reads Chrome's real history. Run `npx pnpm@10.11.1 build`. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select `apps/extension/.output/chrome-mv3`.
